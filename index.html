@@ -1,0 +1,607 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#806451">
+<title>Muimeleli & Maphale | Guest Check-in</title>
+
+<script src="https://unpkg.com/html5-qrcode"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 18px;
+  font-family: Arial, sans-serif;
+  background: #f5eee8;
+  color: #554237;
+}
+
+.container {
+  max-width: 520px;
+  margin: auto;
+}
+
+.card {
+  background: white;
+  padding: 22px;
+  border-radius: 14px;
+  margin-bottom: 16px;
+  box-shadow: 0 3px 12px rgba(0,0,0,.06);
+}
+
+h1, h2 {
+  color: #806451;
+  text-align: center;
+}
+
+input {
+  width: 100%;
+  padding: 14px;
+  margin: 8px 0 14px;
+  border: 1px solid #d8c8bb;
+  border-radius: 8px;
+  font-size: 16px;
+}
+
+button {
+  width: 100%;
+  padding: 14px;
+  border: none;
+  border-radius: 8px;
+  background: #806451;
+  color: white;
+  font-size: 16px;
+  font-weight: bold;
+  margin-top: 8px;
+  cursor: pointer;
+}
+
+button.secondary { background: #a68b76; }
+button:disabled { opacity: .55; }
+
+.stats {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  text-align: center;
+}
+
+.stat {
+  background: #f5eee8;
+  padding: 14px 5px;
+  border-radius: 9px;
+}
+
+.number {
+  display: block;
+  font-size: 25px;
+  font-weight: bold;
+  color: #806451;
+}
+
+#reader {
+  width: 100%;
+  overflow: hidden;
+}
+
+#result {
+  padding: 18px;
+  border-radius: 10px;
+  text-align: center;
+  margin-top: 15px;
+  display: none;
+  overflow-wrap: anywhere;
+}
+
+.valid { background: #e0f2e5; color: #176333; }
+.invalid { background: #fce5e3; color: #a12622; }
+.duplicate { background: #fff0d8; color: #875400; }
+
+.hidden { display: none; }
+
+.small {
+  font-size: 13px;
+  text-align: center;
+  color: #806451;
+}
+
+#cameraStatus {
+  text-align: center;
+  font-size: 13px;
+  color: #806451;
+  margin: 10px 0;
+}
+</style>
+</head>
+
+<body>
+
+<div class="container">
+
+  <div class="card">
+    <h1>Muimeleli &amp; Maphale</h1>
+    <h2>Guest Check-in</h2>
+    <p class="small">Blessing Ceremony and Luncheon</p>
+  </div>
+
+  <div class="card" id="loginPanel">
+    <h2>Organiser Login</h2>
+
+    <input id="organiser" type="text"
+      placeholder="Enter your name" autocomplete="name">
+
+    <input id="pin" type="password"
+      placeholder="Enter organiser PIN"
+      autocomplete="current-password">
+
+    <button id="loginButton" onclick="login()">
+      Access Scanner
+    </button>
+
+    <p id="loginMessage" class="small"></p>
+  </div>
+
+  <div id="appPanel" class="hidden">
+
+    <div class="card">
+      <p class="small">
+        Logged in as <strong id="organiserName"></strong>
+      </p>
+
+      <div class="stats">
+        <div class="stat">
+          <span class="number" id="total">0</span>
+          <small>Total</small>
+        </div>
+
+        <div class="stat">
+          <span class="number" id="checked">0</span>
+          <small>Checked In</small>
+        </div>
+
+        <div class="stat">
+          <span class="number" id="outstanding">0</span>
+          <small>Outstanding</small>
+        </div>
+      </div>
+
+      <button class="secondary" onclick="refreshDashboard()">
+        Refresh Dashboard
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Scan Guest Ticket</h2>
+
+      <div id="cameraStatus">
+        Camera is not running.
+      </div>
+
+      <div id="reader"></div>
+      <div id="result"></div>
+
+      <button id="cameraButton" onclick="startScanner()">
+        Start Camera
+      </button>
+    </div>
+
+    <div class="card">
+      <h2>Manual Ticket Search</h2>
+
+      <input id="manualTicket" type="text"
+        placeholder="Enter ticket number e.g. MM-0001">
+
+      <button onclick="manualCheckIn()">
+        Verify Ticket
+      </button>
+    </div>
+
+    <div class="card">
+      <button class="secondary" onclick="logout()">
+        Log Out
+      </button>
+    </div>
+
+  </div>
+
+</div>
+
+<script>
+
+// ===================================
+// CONFIGURATION
+// ===================================
+
+const API_URL =
+  "https://script.google.com/macros/s/AKfycbxvLUY9ET0o3W5jluBEShCdrIg8T0RGEtbcdMjdtxHdeJSsRMeRmcKy7S9ny2bSxAmx/exec";
+
+let sessionToken = "";
+let scanner = null;
+let scannerRunning = false;
+let processing = false;
+
+
+// ===================================
+// GOOGLE APPS SCRIPT CONNECTION
+// ===================================
+
+async function api(action, payload = {}) {
+
+  const response = await fetch(API_URL, {
+    method: "POST",
+    redirect: "follow",
+    headers: {
+      "Content-Type": "text/plain;charset=UTF-8"
+    },
+    body: JSON.stringify({
+      action: action,
+      ...payload
+    })
+  });
+
+  const text = await response.text();
+
+  let result;
+
+  try {
+    result = JSON.parse(text);
+  } catch (error) {
+    throw new Error(
+      "Could not read the Google Apps Script response. Check the API URL and deployment."
+    );
+  }
+
+  if (!result.ok) {
+    throw new Error(result.error || "Request failed.");
+  }
+
+  return result.data;
+}
+
+
+// ===================================
+// LOGIN
+// ===================================
+
+async function login() {
+
+  const name = document.getElementById("organiser").value.trim();
+  const pin = document.getElementById("pin").value;
+  const message = document.getElementById("loginMessage");
+  const button = document.getElementById("loginButton");
+
+  if (!name || !pin) {
+    message.textContent = "Please enter your name and PIN.";
+    return;
+  }
+
+  button.disabled = true;
+  message.textContent = "Checking access...";
+
+  try {
+
+    const response = await api("login", {
+      organiser: name,
+      pin: pin
+    });
+
+    sessionToken = response.token;
+
+    document.getElementById("organiserName").textContent =
+      response.organiser;
+
+    document.getElementById("loginPanel").classList.add("hidden");
+    document.getElementById("appPanel").classList.remove("hidden");
+
+    document.getElementById("pin").value = "";
+
+    message.textContent = "";
+
+    await refreshDashboard();
+
+  } catch (error) {
+
+    message.textContent = error.message;
+
+  } finally {
+
+    button.disabled = false;
+
+  }
+}
+
+
+// ===================================
+// DASHBOARD
+// ===================================
+
+async function refreshDashboard() {
+
+  if (!sessionToken) return;
+
+  try {
+
+    const data = await api("dashboard", {
+      token: sessionToken
+    });
+
+    document.getElementById("total").textContent = data.total;
+    document.getElementById("checked").textContent = data.checkedIn;
+    document.getElementById("outstanding").textContent =
+      data.outstanding;
+
+  } catch (error) {
+
+    showResult(error.message, "invalid");
+
+  }
+}
+
+
+// ===================================
+// CAMERA
+// ===================================
+
+
+async function startScanner() {
+
+  if (!sessionToken || processing || scannerRunning) return;
+
+  if (!window.isSecureContext ||
+      !navigator.mediaDevices ||
+      !navigator.mediaDevices.getUserMedia) {
+    showResult("Camera access requires HTTPS and browser camera support.", "invalid");
+    return;
+  }
+
+  if (!window.Html5Qrcode) {
+    showResult("QR scanner library could not load.", "invalid");
+    return;
+  }
+
+  const button = document.getElementById("cameraButton");
+  const status = document.getElementById("cameraStatus");
+
+  button.disabled = true;
+  status.textContent = "Requesting camera access...";
+
+  try {
+    if (!scanner) {
+      scanner = new Html5Qrcode("reader");
+    }
+
+    await scanner.start(
+      { facingMode: "environment" },
+      {
+        fps: 10,
+        qrbox: { width: 230, height: 230 }
+      },
+      function(decodedText) {
+        processTicket(decodedText);
+      },
+      function(errorMessage) {
+        // Ignore unsuccessful scan frames.
+      }
+    );
+
+    scannerRunning = true;
+    status.textContent = "Camera ready. Scan a guest ticket.";
+    button.textContent = "Camera Running";
+
+  } catch (error) {
+    showResult(
+      "Camera error: " +
+      (error.name || "Unknown") + " - " +
+      (error.message || error),
+      "invalid"
+    );
+  } finally {
+    button.disabled = false;
+  }
+}
+
+
+// ===================================
+// STOP CAMERA
+// ===================================
+
+async function stopScanner() {
+
+  if (scanner && scannerRunning) {
+
+    try {
+      await scanner.stop();
+    } catch (error) {
+      console.warn("Camera stop:", error);
+    }
+
+    scannerRunning = false;
+  }
+
+  document.getElementById("cameraButton").textContent =
+    "Start / Restart Camera";
+
+  document.getElementById("cameraStatus").textContent =
+    "Camera is not running.";
+}
+
+
+// ===================================
+// PROCESS SCANNED TICKET
+// ===================================
+
+async function processTicket(decodedText) {
+
+  if (processing) return;
+
+  processing = true;
+
+  await stopScanner();
+
+  // Extract the ticket number even if the QR contains a URL.
+  const match = String(decodedText).match(/MM-\d+/i);
+
+  if (!match) {
+
+    showResult(
+      "Invalid QR code. No recognised ticket number was found.",
+      "invalid"
+    );
+
+    processing = false;
+    return;
+  }
+
+  await verifyTicket(match[0].toUpperCase());
+}
+
+
+// ===================================
+// MANUAL TICKET SEARCH
+// ===================================
+
+async function manualCheckIn() {
+
+  const ticket = document
+    .getElementById("manualTicket")
+    .value.trim()
+    .toUpperCase();
+
+  if (!ticket) {
+    showResult("Please enter a ticket number.", "invalid");
+    return;
+  }
+
+  await processTicket(ticket);
+}
+
+
+// ===================================
+// VERIFY TICKET
+// ===================================
+
+async function verifyTicket(ticket) {
+
+  showResult("Verifying ticket...", "");
+
+  try {
+
+    const response = await api("checkin", {
+      token: sessionToken,
+      ticket: ticket
+    });
+
+    if (response.result === "CHECKED_IN") {
+
+      showResult(
+        "✓ VALID TICKET<br><br>" +
+        "<strong>" + escapeText(response.name) + "</strong><br>" +
+        "Ticket: " + escapeText(response.ticket) +
+        "<br><br>Guest successfully checked in!",
+        "valid"
+      );
+
+      document.getElementById("manualTicket").value = "";
+
+    } else if (response.result === "ALREADY_CHECKED_IN") {
+
+      showResult(
+        "⚠ ALREADY CHECKED IN<br><br>" +
+        "<strong>" + escapeText(response.name) + "</strong><br>" +
+        "Ticket: " + escapeText(response.ticket) +
+        "<br><br>Previously checked in by: " +
+        escapeText(response.checkedBy),
+        "duplicate"
+      );
+
+    } else {
+
+      showResult(
+        "✕ INVALID TICKET<br><br>" +
+        escapeText(response.message || "Ticket not recognised."),
+        "invalid"
+      );
+
+    }
+
+    await refreshDashboard();
+
+  } catch (error) {
+
+    showResult(error.message, "invalid");
+
+  } finally {
+
+    processing = false;
+
+  }
+}
+
+
+// ===================================
+// DISPLAY RESULT
+// ===================================
+
+function showResult(message, type) {
+
+  const result = document.getElementById("result");
+
+  result.style.display = "block";
+  result.className = type;
+  result.innerHTML = message;
+
+}
+
+
+// ===================================
+// SAFE TEXT DISPLAY
+// ===================================
+
+function escapeText(value) {
+
+  return String(value || "").replace(/[&<>"']/g, function(char) {
+
+    return {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;"
+    }[char];
+
+  });
+
+}
+
+
+// ===================================
+// LOGOUT
+// ===================================
+
+async function logout() {
+
+  await stopScanner();
+
+  sessionToken = "";
+  processing = false;
+
+  document.getElementById("appPanel").classList.add("hidden");
+  document.getElementById("loginPanel").classList.remove("hidden");
+
+  document.getElementById("organiser").value = "";
+  document.getElementById("pin").value = "";
+
+  document.getElementById("loginMessage").textContent = "";
+
+  document.getElementById("result").style.display = "none";
+
+}
+
+</script>
+
+</body>
+</html>
